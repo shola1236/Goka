@@ -1,0 +1,4 @@
+node_modules/
+.env
+checked_state.json
+*.tmp
