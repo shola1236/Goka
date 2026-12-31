@@ -1,10 +1,15 @@
 import 'dotenv/config';
 import fs from 'fs';
+import path from 'path';
 import http from 'http';
 import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 import Steel from 'steel-sdk';
 import puppeteer from 'puppeteer-core';
 import cfg from './automation.config.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const DIGITS = '0123456789';
@@ -37,37 +42,61 @@ function pushLog(msg, level = 'info') {
 }
 
 function startKeepAliveServer() {
-  const dashboardHtml = fs.existsSync('./dashboard.html')
-    ? fs.readFileSync('./dashboard.html', 'utf-8')
-    : '<h1>dashboard.html not found</h1>';
+  const dashboardPath = path.join(__dirname, 'dashboard.html');
+  const hasDashboard = fs.existsSync(dashboardPath);
+  pushLog(`Dashboard check: ${dashboardPath} (exists=${hasDashboard})`);
 
   const server = http.createServer((req, res) => {
-    const url = req.url?.split('?')[0];
+    const rawUrl = req.url || '/';
+    const parsedPath = rawUrl.split('?')[0];
+    const cleanPath = parsedPath.length > 1 ? parsedPath.replace(/\/+$/, '') : parsedPath;
 
-    if (url === '/health') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (cleanPath === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ ok: true, activeWorker: runtimeStatus.activeWorker }));
       return;
     }
 
-    if (url === '/api/status') {
+    if (cleanPath === '/api/status') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ ...runtimeStatus, logs: liveLogs }));
       return;
     }
 
-    if (url === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(dashboardHtml);
+    if (cleanPath === '/debug') {
+      let rootFiles = [];
+      try {
+        rootFiles = fs.readdirSync(__dirname);
+      } catch (err) {
+        rootFiles = [`ERR:${err.message}`];
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ cwd: process.cwd(), dir: __dirname, rootFiles }));
       return;
     }
 
-    res.writeHead(404);
-    res.end('Not found');
+    if (cleanPath === '/' || cleanPath === '/dashboard') {
+      if (!fs.existsSync(dashboardPath)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(`dashboard.html missing at ${dashboardPath}`);
+        return;
+      }
+      const html = fs.readFileSync(dashboardPath, 'utf-8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(html);
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(`Not found: ${cleanPath}`);
+  });
+
+  server.on('error', (err) => {
+    pushLog(`HTTP server error: ${err.message}`, 'error');
   });
 
   server.listen(cfg.port, '0.0.0.0', () => {
-    pushLog(`Server listening on :${cfg.port}`);
+    pushLog(`Server listening on 0.0.0.0:${cfg.port}`);
   });
 
   const pingTarget = cfg.primaryUrl
@@ -161,8 +190,11 @@ async function loadCodes(state) {
     const res = await fetch(process.env.LINKS_URL);
     if (!res.ok) throw new Error(`LINKS_URL fetch failed: ${res.status}`);
     raw = await res.text();
-  } else if (fs.existsSync(cfg.inputFile)) {
-    raw = fs.readFileSync(cfg.inputFile, 'utf-8');
+  } else {
+    const inputPath = path.join(__dirname, cfg.inputFile);
+    if (fs.existsSync(inputPath)) {
+      raw = fs.readFileSync(inputPath, 'utf-8');
+    }
   }
 
   const seen = new Set();
@@ -185,9 +217,10 @@ async function loadCodes(state) {
 }
 
 function loadState() {
-  if (!fs.existsSync(cfg.stateFile)) return { done: {}, hits: [] };
+  const statePath = path.join(__dirname, cfg.stateFile);
+  if (!fs.existsSync(statePath)) return { done: {}, hits: [] };
   try {
-    const parsed = JSON.parse(fs.readFileSync(cfg.stateFile, 'utf-8'));
+    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
     return { done: parsed.done || {}, hits: parsed.hits || [] };
   } catch {
     return { done: {}, hits: [] };
@@ -195,9 +228,10 @@ function loadState() {
 }
 
 function saveState(state) {
-  const tmp = `${cfg.stateFile}.tmp`;
+  const statePath = path.join(__dirname, cfg.stateFile);
+  const tmp = `${statePath}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, cfg.stateFile);
+  fs.renameSync(tmp, statePath);
 }
 
 function splitIntoChunks(items, parts) {
