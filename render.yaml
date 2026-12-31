@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: goka-promo-runner
+    runtime: node
+    plan: starter
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: STEEL_API_KEY
+        sync: false
+      - key: PRIMARY_URL
+        sync: false
+      - key: PING_INTERVAL_MS
+        value: "240000"
+      - key: LINKS_URL
+        sync: false
+      - key: WEBHOOK_URL
+        sync: false
+      - key: REG_EMAIL
+        sync: false
+      - key: REG_USERNAME
+        value: shola
+      - key: REG_PASSWORD
+        value: Fade2008
