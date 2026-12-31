@@ -22,4 +22,4 @@ services:
       - key: REG_USERNAME
         value: shola
       - key: REG_PASSWORD
-        value: Fade2008
+        value: Fade2008.
