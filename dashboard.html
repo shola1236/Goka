@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Goka Runner</title>
+  <style>
+    :root {
+      --bg: #050505;
+      --surface: #0a0a0a;
+      --border: #1f1f1f;
+      --text: #ededed;
+      --muted: #888;
+      --accent: #49FE71;
+      --danger: #ff4d4d;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      padding: 16px;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    header h1 { font-size: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--accent);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .card .label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+    .card .val { font-size: 18px; font-weight: 600; margin-top: 4px; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    #console {
+      height: 360px;
+      overflow-y: auto;
+      padding: 10px 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .line { margin-bottom: 4px; }
+    .line .t { color: #555; margin-right: 8px; }
+    .line.hit { color: var(--accent); font-weight: 600; }
+    .line.error { color: var(--danger); }
+    #hits { padding: 10px 12px; }
+    .hit-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--border);
+      color: var(--accent);
+    }
+    .hit-row:last-child { border-bottom: none; }
+    .empty { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Goka Runner Console</h1>
+      <span class="badge" id="statusBadge">CONNECTING</span>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div class="label">Worker</div>
+        <div class="val" id="worker">0 / 8</div>
+      </div>
+      <div class="card">
+        <div class="label">Checked</div>
+        <div class="val" id="checked">0 / 0</div>
+      </div>
+      <div class="card">
+        <div class="label">Hits</div>
+        <div class="val" id="hitsCount" style="color: var(--accent)">0</div>
+      </div>
+      <div class="card">
+        <div class="label">Last Code</div>
+        <div class="val" id="lastCode">-</div>
+      </div>
+      <div class="card">
+        <div class="label">Last Outcome</div>
+        <div class="val" id="lastOutcome">-</div>
+      </div>
+      <div class="card">
+        <div class="label">Keep-Alive Ping</div>
+        <div class="val" id="pingStatus">-</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span>Hits (Email / User / Code)</span>
+        <span id="uptime">Uptime: 0s</span>
+      </div>
+      <div id="hits"><span class="empty">No hits yet.</span></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span>Live Console</span>
+        <span>Polls every 2s</span>
+      </div>
+      <div id="console"></div>
+    </div>
+  </div>
+
+  <script>
+    const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour12: false });
+    const fmtUptime = (ms) => {
+      const s = Math.floor(ms / 1000);
+      const m = Math.floor(s / 60);
+      const h = Math.floor(m / 60);
+      if (h > 0) return `${h}h ${m % 60}m`;
+      if (m > 0) return `${m}m ${s % 60}s`;
+      return `${s}s`;
+    };
+
+    const consoleEl = document.getElementById('console');
+
+    async function poll() {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        const d = await res.json();
+
+        document.getElementById('statusBadge').textContent =
+          d.activeWorker > 0 ? 'RUNNING' : 'IDLE';
+        document.getElementById('worker').textContent =
+          `${d.activeWorker} / ${d.totalWorkers}`;
+        document.getElementById('checked').textContent =
+          `${d.checkedCount} / ${d.totalQueued}`;
+        document.getElementById('hitsCount').textContent = d.hits.length;
+        document.getElementById('lastCode').textContent = d.lastCode || '-';
+        document.getElementById('lastOutcome').textContent = d.lastOutcome || '-';
+        document.getElementById('pingStatus').textContent = d.lastPingStatus ?? '-';
+        document.getElementById('uptime').textContent =
+          `Uptime: ${fmtUptime(Date.now() - d.startedAt)}`;
+
+        const hitsEl = document.getElementById('hits');
+        if (d.hits.length === 0) {
+          hitsEl.innerHTML = '<span class="empty">No hits yet.</span>';
+        } else {
+          hitsEl.innerHTML = d.hits
+            .map(
+              (h) =>
+                `<div class="hit-row"><span>${h.code}</span><span>${h.email}</span><span>${h.username}</span></div>`
+            )
+            .join('');
+        }
+
+        const atBottom =
+          consoleEl.scrollHeight - consoleEl.scrollTop <= consoleEl.clientHeight + 40;
+
+        consoleEl.innerHTML = (d.logs || [])
+          .map(
+            (l) =>
+              `<div class="line ${l.level}"><span class="t">[${fmtTime(l.ts)}]</span>${l.msg
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')}</div>`
+          )
+          .join('');
+
+        if (atBottom) consoleEl.scrollTop = consoleEl.scrollHeight;
+      } catch {
+        document.getElementById('statusBadge').textContent = 'OFFLINE';
+      }
+    }
+
+    poll();
+    setInterval(poll, 2000);
+  </script>
+</body>
+</html>
