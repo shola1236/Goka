@@ -8,6 +8,8 @@ import cfg from './automation.config.js';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const DIGITS = '0123456789';
+const MAX_LOGS = 150;
+const liveLogs = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let usernameSeq = 0;
@@ -15,24 +17,57 @@ let usernameSeq = 0;
 const runtimeStatus = {
   startedAt: Date.now(),
   activeWorker: 0,
+  totalWorkers: cfg.workerCount,
+  checkedCount: 0,
+  totalQueued: 0,
+  lastCode: '-',
+  lastOutcome: '-',
   lastPingAt: null,
   lastPingStatus: null,
-  hitsCount: 0,
+  hits: [],
 };
 
+function pushLog(msg, level = 'info') {
+  const entry = { ts: Date.now(), level, msg };
+  liveLogs.push(entry);
+  if (liveLogs.length > MAX_LOGS) liveLogs.shift();
+
+  if (level === 'error') console.error(msg);
+  else console.log(msg);
+}
+
 function startKeepAliveServer() {
+  const dashboardHtml = fs.existsSync('./dashboard.html')
+    ? fs.readFileSync('./dashboard.html', 'utf-8')
+    : '<h1>dashboard.html not found</h1>';
+
   const server = http.createServer((req, res) => {
-    if (req.url === '/health' || req.url === '/') {
+    const url = req.url?.split('?')[0];
+
+    if (url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, ...runtimeStatus }));
+      res.end(JSON.stringify({ ok: true, activeWorker: runtimeStatus.activeWorker }));
       return;
     }
+
+    if (url === '/api/status') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ...runtimeStatus, logs: liveLogs }));
+      return;
+    }
+
+    if (url === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(dashboardHtml);
+      return;
+    }
+
     res.writeHead(404);
     res.end('Not found');
   });
 
   server.listen(cfg.port, '0.0.0.0', () => {
-    console.log(`Keep-alive server listening on :${cfg.port}`);
+    pushLog(`Server listening on :${cfg.port}`);
   });
 
   const pingTarget = cfg.primaryUrl
@@ -71,7 +106,6 @@ function buildCredentials(tag) {
   const cleanTag = String(tag).replace(/[^a-zA-Z0-9]/g, '').slice(-6);
   const rawBase = (process.env.REG_USERNAME || 'shola').replace(/[^a-zA-Z0-9]/g, '');
 
-  // Keep total length <= 20 and always preserve suffix + tag for uniqueness
   const reservedLen = cleanTag.length + suffix.length;
   const maxBaseLen = Math.max(3, 20 - reservedLen);
   const base = rawBase.slice(0, maxBaseLen) || 'user';
@@ -144,7 +178,7 @@ async function loadCodes(state) {
   if (codes.length > 0) return codes;
   if (cfg.autoGenerateCount > 0) {
     const auto = generateCodes(cfg.autoGenerateCount, state);
-    console.log(`Auto-generated ${auto.length} candidate codes.`);
+    pushLog(`Auto-generated ${auto.length} candidate codes.`);
     return auto;
   }
   return [];
@@ -344,7 +378,7 @@ async function closeWorkerSession(client, worker) {
 
 async function runSingleWorker(client, workerNum, codes, state) {
   runtimeStatus.activeWorker = workerNum;
-  console.log(`\n=== Worker ${workerNum}/${cfg.workerCount} (${codes.length} codes) ===`);
+  pushLog(`Worker ${workerNum}/${cfg.workerCount} started (${codes.length} codes)`);
   const worker = await openWorkerSession(client);
   let foundMatch = false;
 
@@ -398,15 +432,18 @@ async function runSingleWorker(client, workerNum, codes, state) {
           worker: workerNum,
           ts: Date.now(),
         });
-        runtimeStatus.hitsCount = state.hits.length;
+        runtimeStatus.hits = state.hits;
       }
       saveState(state);
 
-      console.log(`[W${workerNum} ${i + 1}/${codes.length}] ${code} -> ${outcome.outcome} | match=${isMatch}`);
+      runtimeStatus.checkedCount += 1;
+      runtimeStatus.lastCode = code;
+      runtimeStatus.lastOutcome = outcome.outcome;
+      pushLog(`[W${workerNum} ${i + 1}/${codes.length}] ${code} -> ${outcome.outcome} | match=${isMatch}`);
 
       if (isMatch) {
         foundMatch = true;
-        console.log(`[HIT] email=${creds.email} | user=${creds.username} | code=${code}`);
+        pushLog(`[HIT] email=${creds.email} | user=${creds.username} | code=${code}`, 'hit');
         await notifyHit({
           email: creds.email,
           username: creds.username,
@@ -430,7 +467,7 @@ async function runSingleWorker(client, workerNum, codes, state) {
     }
   } finally {
     await closeWorkerSession(client, worker);
-    console.log(`=== Worker ${workerNum} closed ===`);
+    pushLog(`Worker ${workerNum} closed`);
   }
 
   return foundMatch;
@@ -438,7 +475,7 @@ async function runSingleWorker(client, workerNum, codes, state) {
 
 async function main() {
   if (!process.env.STEEL_API_KEY) {
-    console.error('Missing STEEL_API_KEY');
+    pushLog('Missing STEEL_API_KEY', 'error');
     process.exit(1);
   }
 
@@ -446,12 +483,13 @@ async function main() {
 
   try {
     const state = loadState();
-    runtimeStatus.hitsCount = state.hits.length;
+    runtimeStatus.hits = state.hits;
     const allCodes = await loadCodes(state);
     const pending = allCodes.filter((c) => !state.done[c]);
+    runtimeStatus.totalQueued = pending.length;
 
     if (!pending.length) {
-      console.log('No pending promo codes to test.');
+      pushLog('No pending promo codes to test.');
       return;
     }
 
@@ -461,13 +499,13 @@ async function main() {
     for (let i = 0; i < chunks.length; i++) {
       const matched = await runSingleWorker(client, i + 1, chunks[i], state);
       if (matched && cfg.stopOnFirstMatch) {
-        console.log('Match found; stopping remaining workers.');
+        pushLog('Match found; stopping remaining workers.');
         break;
       }
     }
 
     saveState(state);
-    console.log('Done. Hits:', state.hits);
+    pushLog(`Done. Hits: ${state.hits.length}`);
   } finally {
     runtimeStatus.activeWorker = 0;
     stopKeepAlive();
@@ -475,6 +513,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err);
+  pushLog(err.stack || err.message || String(err), 'error');
   process.exit(1);
 });
